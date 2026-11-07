@@ -886,3 +886,125 @@ describe('missing-row gap (pair absent on the adjacent date)', () => {
     expect(rankMoves[0].change).toBe(-3);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Sustained drop: reported once per unbroken null streak.
+// ---------------------------------------------------------------------------
+
+describe('sustained drop is reported once', () => {
+  const D = ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05'];
+
+  const rank = (keywordId: number, date: string, position: number | null): RankSnapshot =>
+    makeRankSnapshot({ keywordId, date, position, scannedAt: new Date(`${date}T10:00:00`) });
+
+  const ac = (keywordId: number, date: string, position: number | null): AutocompleteSnapshot =>
+    makeAutocompleteSnapshot({ keywordId, date, position, scannedAt: new Date(`${date}T10:00:00`) });
+
+  beforeEach(async () => {
+    await db.extensions.add(makeExtension({ id: 'ext-aaa' }));
+    await db.keywords.bulkAdd([
+      makeKeyword({ id: 1, text: 'sort pins' }),
+      makeKeyword({ id: 2, text: 'pin stats' }),
+    ]);
+    await db.projects.add(makeProject({ ownExtensionId: 'ext-aaa', keywordIds: [1, 2] }));
+  });
+
+  it('R1: loadAllChanges shows Unstable on day 1, Out on day 2, nothing after', async () => {
+    await db.rank_snapshots.bulkAdd([
+      rank(1, D[0], 5),
+      rank(1, D[1], null),
+      rank(1, D[2], null),
+      rank(1, D[3], null),
+      rank(1, D[4], null),
+    ]);
+    const kw1 = (await loadAllChanges())
+      .flatMap((g) => g.changes)
+      .filter((c) => c.type === 'rank' && c.keywordId === 1)
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    expect(kw1.map((c) => [c.date, c.change, !!c.unstable])).toEqual([
+      [D[1], -31, true], // provisional: first null
+      [D[2], -31, false], // confirmed: the 2nd null reports "Out"
+    ]);
+  });
+
+  it('R2: loadRecentRankChanges shows nothing deep into a streak', async () => {
+    await db.rank_snapshots.bulkAdd([
+      rank(1, D[0], 5),
+      rank(1, D[1], null),
+      rank(1, D[2], null),
+      rank(1, D[3], null),
+      rank(1, D[4], null),
+    ]);
+    expect((await loadRecentRankChanges(50)).filter((c) => c.keywordId === 1)).toHaveLength(0);
+  });
+
+  it('R3: loadRecentRankChanges still shows the confirming day', async () => {
+    await db.rank_snapshots.bulkAdd([rank(1, D[0], 5), rank(1, D[1], null), rank(1, D[2], null)]);
+    const kw1 = (await loadRecentRankChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].change).toBe(-31);
+    expect(kw1[0].unstable).toBeFalsy();
+  });
+
+  it('AC-1: loadAllChanges reports an AC disappearance once', async () => {
+    await db.autocomplete_snapshots.bulkAdd([
+      ac(1, D[0], 1),
+      ac(1, D[1], null),
+      ac(1, D[2], null),
+      ac(1, D[3], null),
+    ]);
+    const kw1 = (await loadAllChanges())
+      .flatMap((g) => g.changes)
+      .filter((c) => c.type === 'autocomplete' && c.keywordId === 1);
+    expect(kw1.map((c) => [c.date, c.change])).toEqual([[D[1], AC_DISAPPEARED_SENTINEL]]);
+  });
+
+  it('AC-2: loadRecentAutocompleteChanges shows nothing deep into a streak', async () => {
+    await db.autocomplete_snapshots.bulkAdd([
+      ac(1, D[0], 1),
+      ac(1, D[1], null),
+      ac(1, D[2], null),
+      ac(1, D[3], null),
+    ]);
+    expect(
+      (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1)
+    ).toHaveLength(0);
+  });
+
+  it('AC-3: a missing row before the first null still reports once', async () => {
+    // Keyword 2 keeps D1 alive project-wide; keyword 1 has no row that day.
+    await db.autocomplete_snapshots.bulkAdd([
+      ac(1, D[0], 1),
+      ac(2, D[1], 2),
+      ac(1, D[2], null),
+      ac(2, D[2], 2),
+      ac(1, D[3], null),
+      ac(2, D[3], 2),
+    ]);
+    const kw1 = (await loadAllChanges())
+      .flatMap((g) => g.changes)
+      .filter((c) => c.type === 'autocomplete' && c.keywordId === 1);
+    expect(kw1.map((c) => [c.date, c.change])).toEqual([[D[2], AC_DISAPPEARED_SENTINEL]]);
+    expect(
+      (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1)
+    ).toHaveLength(0);
+  });
+
+  it('AC-4: recovering and disappearing again reports again, with no "New"', async () => {
+    await db.autocomplete_snapshots.bulkAdd([
+      ac(1, D[0], 1),
+      ac(1, D[1], null),
+      ac(1, D[2], 1),
+      ac(1, D[3], null),
+    ]);
+    const kw1 = (await loadAllChanges())
+      .flatMap((g) => g.changes)
+      .filter((c) => c.type === 'autocomplete' && c.keywordId === 1)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    expect(kw1.map((c) => [c.date, c.change])).toEqual([
+      [D[1], AC_DISAPPEARED_SENTINEL],
+      [D[3], AC_DISAPPEARED_SENTINEL],
+    ]);
+  });
+});

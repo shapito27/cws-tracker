@@ -137,6 +137,20 @@ export function isServiceWorkerMessage(msg: unknown): msg is ServiceWorkerMessag
  * date. Within each date, keeps the snapshot with the latest scannedAt
  * (matches deduplicateByPair semantics).
  */
+/**
+ * Position of the day-level sample before `immediatePrev` — the extra look-back
+ * `classifyDrop` needs to tell the 2nd null day (confirm) from the 3rd+ (ongoing).
+ * `undefined` when there is no immediate previous or nothing older within the
+ * lookback window.
+ */
+function olderPrevPosition<T extends { date: string; position: number | null }>(
+  history: readonly T[],
+  immediatePrev: T | undefined
+): number | null | undefined {
+  if (!immediatePrev) return undefined;
+  return findPriorDaySnapshot(history, immediatePrev.date)?.position;
+}
+
 function buildPairHistory<
   T extends { keywordId: number; extensionId: string; date: string; scannedAt: Date }
 >(snapshots: T[]): Map<string, T[]> {
@@ -257,8 +271,18 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
         change = 31;
       } else if (prev.position !== null && snap.position === null) {
         // Dropped out of top 30 — flag as unstable when unconfirmed (first null).
-        change = -31;
-        unstable = classifyDrop(snap.position, immediatePrev?.position, prev.position) === 'provisional';
+        // The 3rd+ consecutive null day ('ongoing') was already reported on the
+        // day it was confirmed, so it produces no entry.
+        const dropState = classifyDrop(
+          snap.position,
+          immediatePrev?.position,
+          prev.position,
+          olderPrevPosition(history, immediatePrev)
+        );
+        if (dropState !== 'ongoing') {
+          change = -31;
+          unstable = dropState === 'provisional';
+        }
       }
       // Both null: no change (still not ranked), skip
     }
@@ -398,10 +422,12 @@ export async function loadRecentAutocompleteChanges(limit: number = 5, ownOnly =
     let change: number | null = null;
     if (currPos !== null && prevPos === null) {
       change = AC_APPEARED_SENTINEL; // appeared in autocomplete
-    } else if (curr && currPos === null && prevPos !== null) {
+    } else if (curr && currPos === null && prevPos !== null && immediatePrev?.position !== null) {
       // Only report "disappeared" when a snapshot actually exists for today
       // (keyword was scanned, extension not found). Skip when curr is undefined
       // (keyword not yet scanned — avoids false "Out" entries mid-crawl).
+      // Skip when the previous sample was already null: the disappearance was
+      // reported then, and the lookback would otherwise re-report it daily.
       change = AC_DISAPPEARED_SENTINEL; // disappeared from autocomplete
     } else if (currPos !== null && prevPos !== null && currPos !== prevPos) {
       change = prevPos - currPos; // positive = improved (lower position number)
@@ -531,8 +557,16 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
         } else if (prev.position === null && snap.position !== null) {
           change = 31;
         } else if (prev.position !== null && snap.position === null) {
-          change = -31;
-          unstable = classifyDrop(snap.position, immediatePrev?.position, prev.position) === 'provisional';
+          const dropState = classifyDrop(
+            snap.position,
+            immediatePrev?.position,
+            prev.position,
+            olderPrevPosition(history, immediatePrev)
+          );
+          if (dropState !== 'ongoing') {
+            change = -31;
+            unstable = dropState === 'provisional';
+          }
         }
       }
 
@@ -591,10 +625,11 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
       let change: number | null = null;
       if (currPos !== null && prevPos === null) {
         change = AC_APPEARED_SENTINEL;
-      } else if (curr && currPos === null && prevPos !== null) {
+      } else if (curr && currPos === null && prevPos !== null && immediatePrev?.position !== null) {
         // Only report "disappeared" when a snapshot exists for today
         // (keyword was scanned, extension not found). Skip when curr is undefined
         // (keyword not yet scanned — avoids false "Out" entries mid-crawl).
+        // Skip when the previous sample was already null (already reported).
         change = AC_DISAPPEARED_SENTINEL;
       } else if (currPos !== null && prevPos !== null && currPos !== prevPos) {
         change = prevPos - currPos;
