@@ -210,3 +210,114 @@ describe('drop debounce stays day-based', () => {
     expect(events[0].note).toContain('dropped out of top 30');
   });
 });
+
+describe('a sustained drop is reported once', () => {
+  async function harness(): Promise<{
+    step: (s: RankSnapshot) => Promise<void>;
+    outs: () => Promise<Array<{ date: string; slot: number }>>;
+  }> {
+    const { detectRankChanges } = await import('@/background/queue-processor');
+    const deps = {
+      fetchPage: vi.fn(),
+      sendMessage: vi.fn(),
+      settings: new SettingsManager(),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    };
+    return {
+      // Persist the sample, then run detection for it — the order the processor uses.
+      step: async (s) => {
+        await db.saveRankSnapshots([s]);
+        await detectRankChanges([s], 'ad blocker', EXT_OWN, deps);
+      },
+      outs: async () =>
+        (await db.events.toArray())
+          .filter((e) => e.type === 'rank_change' && e.note.includes('dropped out of top 30'))
+          .map((e) => ({ date: e.date, slot: e.slot ?? 0 }))
+          .sort((a, b) => a.date.localeCompare(b.date) || a.slot - b.slot),
+    };
+  }
+
+  it('S1: reports once on the confirming day, not on every later null day', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5)); // D0 ranked
+    for (const d of ['2026-08-20', '2026-08-21', '2026-08-22', '2026-08-23']) {
+      await step(snap(d, '06:00:00', null)); // D1..D4 null
+    }
+    expect(await outs()).toEqual([{ date: '2026-08-21', slot: 0 }]);
+  });
+
+  it('S2a: reports once across slots of the confirming day', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    await step(snap('2026-08-21', '06:00:00', null, 0));
+    await step(snap('2026-08-21', '14:00:00', null, 1));
+    expect(await outs()).toEqual([{ date: '2026-08-21', slot: 0 }]);
+
+    // Re-running slot 1 changes nothing.
+    await step(snap('2026-08-21', '15:00:00', null, 1));
+    expect(await outs()).toEqual([{ date: '2026-08-21', slot: 0 }]);
+  });
+
+  it('S2b: re-running the confirming slot after later slots keeps its event', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    await step(snap('2026-08-21', '06:00:00', null, 0));
+    await step(snap('2026-08-21', '14:00:00', null, 1));
+
+    // Production re-run: a fresh slot-0 sample taken after slot 1 already ran.
+    await step(snap('2026-08-21', '22:00:00', null, 0));
+    expect(await outs()).toEqual([{ date: '2026-08-21', slot: 0 }]);
+  });
+
+  it('S2c: a null after an intraday recovery is a new drop', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    await step(snap('2026-08-21', '06:00:00', null, 0));
+    await step(snap('2026-08-21', '14:00:00', 4, 1));
+    await step(snap('2026-08-21', '22:00:00', null, 2));
+    expect(await outs()).toEqual([
+      { date: '2026-08-21', slot: 0 },
+      { date: '2026-08-21', slot: 2 },
+    ]);
+  });
+
+  it('S2d: recovering and dropping again the next day reports again', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    await step(snap('2026-08-21', '06:00:00', null)); // Out #1
+    await step(snap('2026-08-22', '06:00:00', 4, 0)); // recovers
+    await step(snap('2026-08-22', '14:00:00', null, 1)); // drops again, same day
+    expect(await outs()).toEqual([
+      { date: '2026-08-21', slot: 0 },
+      { date: '2026-08-22', slot: 1 },
+    ]);
+  });
+
+  it('S3: a new streak after a recovery is reported again', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    await step(snap('2026-08-21', '06:00:00', null)); // Out #1
+    await step(snap('2026-08-22', '06:00:00', 3)); // recovers
+    await step(snap('2026-08-23', '06:00:00', null)); // provisional
+    await step(snap('2026-08-24', '06:00:00', null)); // Out #2
+    expect(await outs()).toEqual([
+      { date: '2026-08-21', slot: 0 },
+      { date: '2026-08-24', slot: 0 },
+    ]);
+  });
+
+  it('S4: a skipped day inside the streak does not repeat the report', async () => {
+    const { step, outs } = await harness();
+    await step(snap('2026-08-19', '06:00:00', 5));
+    await step(snap('2026-08-20', '06:00:00', null));
+    // 2026-08-21: no scan row at all for this pair.
+    await step(snap('2026-08-22', '06:00:00', null)); // confirms
+    await step(snap('2026-08-23', '06:00:00', null)); // ongoing
+    expect(await outs()).toEqual([{ date: '2026-08-22', slot: 0 }]);
+  });
+});
