@@ -2,6 +2,16 @@
 
 All notable changes to CWS Tracker will be documented in this file.
 
+## [0.44.1] - 2026-11-08
+
+### Fixed
+- **False "New" label after a missing scan row.** An extension that was #1 on Nov 4, had no scan row on Nov 5 (partial or failed scan, or a job removed from the queue) and was #1 again on Nov 6 was labelled "New" (autocomplete) or "entered top 30" (rank). The dashboard and popup compared against the adjacent scan date only, so a pair absent from that date had nothing to look back from. They now take the pair's last snapshot on any earlier day, as the service-worker detector already did, and then apply the existing 14-day lookback.
+
+### Notes
+- Events are recomputed on load, so existing false "New" labels disappear with no data change or migration.
+- A gap day followed by a drop now shows "Out" (autocomplete) or a confirmed drop (rank). Before, it showed nothing, or an "Unstable" hint where the service worker had already confirmed the drop.
+- A genuine first appearance, or a return after more than 14 days, still reads as "New".
+
 ## [0.44.0] - 2026-11-06
 
 ### Added
