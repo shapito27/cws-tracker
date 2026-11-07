@@ -13,9 +13,19 @@ import {
   getCalls,
 } from '../../mocks/chrome';
 import { CWSDatabase } from '../../../src/shared/db/database';
-import type { RankSnapshot, Extension, Keyword, Project } from '../../../src/shared/types';
+import type {
+  RankSnapshot,
+  AutocompleteSnapshot,
+  Extension,
+  Keyword,
+  Project,
+} from '../../../src/shared/types';
 import {
   loadRecentRankChanges,
+  loadRecentAutocompleteChanges,
+  loadAllChanges,
+  AC_APPEARED_SENTINEL,
+  AC_DISAPPEARED_SENTINEL,
   updateBadgeCount,
   clearBadge,
   openDashboard,
@@ -38,6 +48,21 @@ function makeRankSnapshot(overrides: Partial<RankSnapshot> = {}): RankSnapshot {
     date: '2026-02-05',
     position: 5,
     totalResults: 30,
+    scannedAt: new Date('2026-02-05T10:00:00'),
+    ...overrides,
+  };
+}
+
+function makeAutocompleteSnapshot(
+  overrides: Partial<AutocompleteSnapshot> = {}
+): AutocompleteSnapshot {
+  return {
+    keywordId: 1,
+    extensionId: 'ext-aaa',
+    date: '2026-02-05',
+    slot: 0,
+    position: 1,
+    suggestedName: 'Test Extension',
     scannedAt: new Date('2026-02-05T10:00:00'),
     ...overrides,
   };
@@ -732,5 +757,132 @@ describe('isServiceWorkerMessage()', () => {
         error: 'test',
       })
     ).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Missing-row gap: the pair has NO snapshot on the adjacent scan date
+// (failed/removed job, partial scan) while other keywords do. Distinct from the
+// null-row gap above: findEffectivePrevious cannot look back from `undefined`,
+// so the loaders must derive the previous sample from the pair's own history.
+// ---------------------------------------------------------------------------
+
+describe('missing-row gap (pair absent on the adjacent date)', () => {
+  const NOV4 = '2026-11-04';
+  const NOV5 = '2026-11-05';
+  const NOV6 = '2026-11-06';
+
+  const rank = (keywordId: number, date: string, position: number | null): RankSnapshot =>
+    makeRankSnapshot({
+      keywordId,
+      date,
+      position,
+      scannedAt: new Date(`${date}T10:00:00`),
+    });
+
+  const ac = (
+    keywordId: number,
+    date: string,
+    position: number | null
+  ): AutocompleteSnapshot =>
+    makeAutocompleteSnapshot({
+      keywordId,
+      date,
+      position,
+      scannedAt: new Date(`${date}T10:00:00`),
+    });
+
+  beforeEach(async () => {
+    await db.extensions.add(makeExtension({ id: 'ext-aaa' }));
+    await db.keywords.bulkAdd([
+      makeKeyword({ id: 1, text: 'sort pins' }),
+      makeKeyword({ id: 2, text: 'pin stats' }),
+    ]);
+    await db.projects.add(makeProject({ ownExtensionId: 'ext-aaa', keywordIds: [1, 2] }));
+  });
+
+  /** Keyword 2 keeps the gap date alive project-wide; keyword 1 has no row on it. */
+  async function seedAc(kw1: Array<[string, number | null]>): Promise<void> {
+    await db.autocomplete_snapshots.bulkAdd([
+      ...kw1.map(([d, pos]) => ac(1, d, pos)),
+      ac(2, NOV5, 2),
+      ac(2, NOV6, 2),
+    ]);
+  }
+
+  async function seedRank(kw1: Array<[string, number | null]>): Promise<void> {
+    await db.rank_snapshots.bulkAdd([
+      ...kw1.map(([d, pos]) => rank(1, d, pos)),
+      rank(2, NOV5, 2),
+      rank(2, NOV6, 2),
+    ]);
+  }
+
+  it('A: AC #1 -> missing -> #1 is not "New" (the reported bug)', async () => {
+    await seedAc([[NOV4, 1], [NOV6, 1]]);
+    const changes = await loadRecentAutocompleteChanges(50);
+    expect(changes.filter((c) => c.keywordId === 1)).toHaveLength(0);
+  });
+
+  it('B: AC #1 -> missing -> #3 reports the real delta', async () => {
+    await seedAc([[NOV4, 1], [NOV6, 3]]);
+    const kw1 = (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].previousPosition).toBe(1);
+    expect(kw1[0].currentPosition).toBe(3);
+    expect(kw1[0].change).toBe(-2);
+  });
+
+  it('C: AC #1 -> missing -> null reports "disappeared" from #1', async () => {
+    await seedAc([[NOV4, 1], [NOV6, null]]);
+    const kw1 = (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].change).toBe(AC_DISAPPEARED_SENTINEL);
+    expect(kw1[0].previousPosition).toBe(1);
+  });
+
+  it('D: AC first-ever appearance is still "New"', async () => {
+    await seedAc([[NOV6, 1]]);
+    const kw1 = (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].change).toBe(AC_APPEARED_SENTINEL);
+  });
+
+  it('E: AC last seen beyond the 14-day window is still "New"', async () => {
+    await seedAc([['2026-10-10', 1], [NOV6, 1]]);
+    const kw1 = (await loadRecentAutocompleteChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].change).toBe(AC_APPEARED_SENTINEL);
+  });
+
+  it('F: rank #1 -> missing -> #1 is not an event; #1 -> missing -> #4 is a -3 move', async () => {
+    await seedRank([[NOV4, 1], [NOV6, 1]]);
+    expect((await loadRecentRankChanges(50)).filter((c) => c.keywordId === 1)).toHaveLength(0);
+
+    await db.rank_snapshots.clear();
+    await seedRank([[NOV4, 1], [NOV6, 4]]);
+    const kw1 = (await loadRecentRankChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].previousPosition).toBe(1);
+    expect(kw1[0].change).toBe(-3);
+  });
+
+  it('G: rank #5, null, missing, null is a CONFIRMED drop (matches the service worker)', async () => {
+    await seedRank([['2026-11-03', 5], [NOV4, null], [NOV6, null]]);
+    const kw1 = (await loadRecentRankChanges(50)).filter((c) => c.keywordId === 1);
+    expect(kw1).toHaveLength(1);
+    expect(kw1[0].change).toBe(-31);
+    expect(kw1[0].unstable).toBeFalsy();
+  });
+
+  it('H: loadAllChanges applies the same lookback for AC and rank', async () => {
+    await seedAc([[NOV4, 1], [NOV6, 1]]);
+    await seedRank([[NOV4, 1], [NOV6, 4]]);
+    const all = (await loadAllChanges()).flatMap((g) => g.changes).filter((c) => c.keywordId === 1);
+
+    expect(all.filter((c) => c.type === 'autocomplete')).toHaveLength(0);
+    const rankMoves = all.filter((c) => c.type === 'rank');
+    expect(rankMoves).toHaveLength(1);
+    expect(rankMoves[0].change).toBe(-3);
   });
 });

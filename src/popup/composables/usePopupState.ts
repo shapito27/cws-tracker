@@ -14,7 +14,7 @@ import type { ServiceWorkerMessage, RankSnapshot, AutocompleteSnapshot, ScanPhas
 import { db } from '../../shared/db/database';
 import { SettingsManager, isProxyConfigured } from '../../shared/utils/settings';
 import { today, daysBetween } from '../../shared/utils/dates';
-import { findEffectivePrevious, classifyDrop } from '../../shared/utils/rank-history';
+import { findEffectivePrevious, findPriorDaySnapshot, classifyDrop } from '../../shared/utils/rank-history';
 import { pickLatestPerDate } from '../../shared/utils/daily-rollup';
 
 // ---------------------------------------------------------------------------
@@ -222,15 +222,11 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
   if (dates.length < 2) return [];
 
   const currentDate = dates[0];
-  const previousDate = dates[1];
 
   // Deduplicate per [keywordId, extensionId] within each date, keeping latest scannedAt.
   // This matches the dashboard's deduplicateByDate behavior.
   const current = deduplicateByPair(
     projectSnapshots.filter((s) => s.date === currentDate)
-  );
-  const previous = deduplicateByPair(
-    projectSnapshots.filter((s) => s.date === previousDate)
   );
 
   // Per-pair history (ascending by date) of all snapshots strictly before
@@ -243,15 +239,12 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
   const changes: RankChange[] = [];
 
   for (const snap of current) {
-    const immediatePrev = previous.find(
-      (p) => p.keywordId === snap.keywordId && p.extensionId === snap.extensionId
-    );
     const histKey = `${snap.keywordId}:${snap.extensionId}`;
-    const prev = findEffectivePrevious(
-      pairHistory.get(histKey) ?? [],
-      immediatePrev,
-      currentDate
-    );
+    const history = pairHistory.get(histKey) ?? [];
+    // The pair's own last sample on an earlier day — NOT the adjacent project-wide
+    // date's row, which is absent when this pair was skipped that day.
+    const immediatePrev = findPriorDaySnapshot(history, currentDate);
+    const prev = findEffectivePrevious(history, immediatePrev, currentDate);
 
     let change: number | null = null;
     let unstable = false;
@@ -390,18 +383,15 @@ export async function loadRecentAutocompleteChanges(limit: number = 5, ownOnly =
   }
 
   const currentMap = new Map(current.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
-  const previousMap = new Map(previous.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
 
   const changes: RankChange[] = [];
 
   for (const pair of allPairs) {
     const curr = currentMap.get(pair);
-    const immediatePrev = previousMap.get(pair);
-    const effectivePrev = findEffectivePrevious(
-      pairHistory.get(pair) ?? [],
-      immediatePrev,
-      currentDate
-    );
+    const history = pairHistory.get(pair) ?? [];
+    // Pair's own last sample on an earlier day, not the adjacent date's row (see rank-history.ts).
+    const immediatePrev = findPriorDaySnapshot(history, currentDate);
+    const effectivePrev = findEffectivePrevious(history, immediatePrev, currentDate);
     const currPos = curr?.position ?? null;
     const prevPos = effectivePrev?.position ?? null;
 
@@ -522,25 +512,16 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
   // --- Rank changes across all consecutive rank date pairs ---
   for (let i = 0; i < rankDates.length - 1; i++) {
     const currentDate = rankDates[i];
-    const previousDate = rankDates[i + 1];
 
     const currentRank = deduplicateByPair(
       projectRankSnaps.filter((s) => s.date === currentDate)
     );
-    const previousRank = deduplicateByPair(
-      projectRankSnaps.filter((s) => s.date === previousDate)
-    );
 
     for (const snap of currentRank) {
-      const immediatePrev = previousRank.find(
-        (p) => p.keywordId === snap.keywordId && p.extensionId === snap.extensionId
-      );
       const histKey = `${snap.keywordId}:${snap.extensionId}`;
-      const prev = findEffectivePrevious(
-        rankPairHistory.get(histKey) ?? [],
-        immediatePrev,
-        currentDate
-      );
+      const history = rankPairHistory.get(histKey) ?? [];
+      const immediatePrev = findPriorDaySnapshot(history, currentDate);
+      const prev = findEffectivePrevious(history, immediatePrev, currentDate);
 
       let change: number | null = null;
       let unstable = false;
@@ -598,16 +579,12 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
     }
 
     const currentACMap = new Map(currentAC.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
-    const previousACMap = new Map(previousAC.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
 
     for (const pair of pairsAC) {
       const curr = currentACMap.get(pair);
-      const immediatePrev = previousACMap.get(pair);
-      const effectivePrev = findEffectivePrevious(
-        acPairHistory.get(pair) ?? [],
-        immediatePrev,
-        currentDate
-      );
+      const history = acPairHistory.get(pair) ?? [];
+      const immediatePrev = findPriorDaySnapshot(history, currentDate);
+      const effectivePrev = findEffectivePrevious(history, immediatePrev, currentDate);
       const currPos = curr?.position ?? null;
       const prevPos = effectivePrev?.position ?? null;
 
