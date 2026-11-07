@@ -2,6 +2,16 @@
 
 All notable changes to CWS Tracker will be documented in this file.
 
+## [0.44.2] - 2026-11-08
+
+### Fixed
+- **A sustained drop was reported "Out" again every day.** Once an extension dropped out of the top 30 (or out of autocomplete) and stayed out, the 14-day lookback kept finding its old ranked position, so every later null day looked like a fresh confirmed drop for up to 14 days. With several scans per day it was also re-reported once per scan slot on the confirming day. A drop is now reported once, when first confirmed (the 2nd consecutive null day for rank, the first null for autocomplete). Recovering and dropping again starts a new streak and reports again.
+
+### Notes
+- The Overview and competitor pages recompute rank changes on load, so the repeats disappear there with no data change. **"Out" events the service worker already stored are not rewritten**, so old duplicates remain on the project Events tab; new ones stop appearing.
+- The first null after a ranked day still shows "Unstable"; the Rankings table cell flag is unchanged.
+- Within one day the service worker still records each real transition (for example null, then #4, then null again), while the day-level views show the latest sample per day.
+
 ## [0.44.1] - 2026-11-08
 
 ### Fixed
