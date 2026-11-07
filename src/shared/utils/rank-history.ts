@@ -105,3 +105,35 @@ export function findEffectivePrevious<
   }
   return immediatePrev;
 }
+
+/**
+ * The pair's most recent snapshot on any date before `currentDate`, within
+ * `lookbackDays`. This is the UI-side equivalent of the service worker's
+ * `prevDay` (queue-processor `detectRankEvents`): it keys on the *pair's own*
+ * history, not on the adjacent project-wide scan date.
+ *
+ * Why the loaders need it: the previous project-wide date can exist (other
+ * keywords were scanned that day) while this pair has no row on it at all — a
+ * failed or removed job, a partial scan. Looking the pair up on that date alone
+ * yields `undefined`, which `findEffectivePrevious` cannot look back from, so
+ * an extension ranked #1 two days earlier was reported as brand new.
+ *
+ * `pairHistory` is one pair's snapshots, ascending by date, one per day
+ * (`buildPairHistory` output); entries on or after `currentDate` are ignored.
+ * A `position: null` entry is returned as-is — callers feed the result to
+ * `findEffectivePrevious` / `classifyDrop` as the immediate previous.
+ * Returns `undefined` when nothing falls inside the window, so a genuine first
+ * appearance (or a return after a long absence) still reads as "New".
+ */
+export function findPriorDaySnapshot<T extends { date: string }>(
+  pairHistory: readonly T[],
+  currentDate: string,
+  lookbackDays: number = RANK_NULL_LOOKBACK_DAYS
+): T | undefined {
+  for (let i = pairHistory.length - 1; i >= 0; i--) {
+    const candidate = pairHistory[i];
+    if (candidate.date >= currentDate) continue;
+    return dayDiff(currentDate, candidate.date) <= lookbackDays ? candidate : undefined;
+  }
+  return undefined;
+}

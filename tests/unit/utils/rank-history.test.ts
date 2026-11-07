@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   findEffectivePrevious,
+  findPriorDaySnapshot,
   classifyDrop,
   dayDiff,
   RANK_NULL_LOOKBACK_DAYS,
@@ -188,5 +189,38 @@ describe('classifyDrop', () => {
   it('returns "confirmed" when the immediate prior was also null', () => {
     // Two consecutive nulls with a non-null recently → real, sustained drop.
     expect(classifyDrop(null, null, 9)).toBe('confirmed');
+  });
+});
+
+describe('findPriorDaySnapshot', () => {
+  it('returns undefined for empty history', () => {
+    expect(findPriorDaySnapshot([], '2026-11-06')).toBeUndefined();
+  });
+
+  it('returns the last entry strictly before currentDate (skipping a missing date)', () => {
+    const nov2 = snap('2026-11-02', 1);
+    const nov4 = snap('2026-11-04', 1);
+    expect(findPriorDaySnapshot([nov2, nov4], '2026-11-06')).toBe(nov4);
+  });
+
+  it('ignores entries on or after currentDate', () => {
+    const nov4 = snap('2026-11-04', 1);
+    const history = [nov4, snap('2026-11-06', 2), snap('2026-11-07', 3)];
+    expect(findPriorDaySnapshot(history, '2026-11-06')).toBe(nov4);
+  });
+
+  it('returns a null-position entry unchanged', () => {
+    const nov4 = snap('2026-11-04', null);
+    expect(findPriorDaySnapshot([snap('2026-11-03', 5), nov4], '2026-11-06')).toBe(nov4);
+  });
+
+  it('returns undefined when the latest earlier entry is older than the window', () => {
+    // 2026-10-10 -> 2026-11-06 is 27 days.
+    expect(findPriorDaySnapshot([snap('2026-10-10', 1)], '2026-11-06')).toBeUndefined();
+  });
+
+  it('includes an entry exactly lookbackDays old', () => {
+    const edge = snap('2026-10-23', 1); // 14 days before 2026-11-06
+    expect(findPriorDaySnapshot([edge], '2026-11-06')).toBe(edge);
   });
 });
