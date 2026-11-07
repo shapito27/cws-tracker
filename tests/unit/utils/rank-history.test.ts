@@ -224,3 +224,30 @@ describe('findPriorDaySnapshot', () => {
     expect(findPriorDaySnapshot([edge], '2026-11-06')).toBe(edge);
   });
 });
+
+describe('classifyDrop ongoing', () => {
+  it('returns "ongoing" when the previous two samples were both null', () => {
+    // #9 earlier, null, null, null today: the drop was confirmed on an earlier day.
+    expect(classifyDrop(null, null, 9, null)).toBe('ongoing');
+  });
+
+  it('returns "confirmed" when the older sample was still ranked (2nd null)', () => {
+    expect(classifyDrop(null, null, 9, 5)).toBe('confirmed');
+  });
+
+  it('returns "confirmed" when no older sample is known (back-compat)', () => {
+    expect(classifyDrop(null, null, 9, undefined)).toBe('confirmed');
+  });
+
+  it('ignores the older sample when the immediate prior was ranked', () => {
+    expect(classifyDrop(null, 9, 9, null)).toBe('provisional');
+  });
+
+  it('returns "none" when currently ranked', () => {
+    expect(classifyDrop(5, null, 9, null)).toBe('none');
+  });
+
+  it('returns "none" when there is no ranked history to have dropped from', () => {
+    expect(classifyDrop(null, null, null, null)).toBe('none');
+  });
+});

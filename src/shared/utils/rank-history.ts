@@ -37,7 +37,7 @@ export function dayDiff(a: string, b: string): number {
  * draw is unreliable. We require two consecutive null scans before treating a
  * drop as real.
  */
-export type DropState = 'none' | 'provisional' | 'confirmed';
+export type DropState = 'none' | 'provisional' | 'confirmed' | 'ongoing';
 
 /**
  * Classify a current `null` (off-list) position against prior history.
@@ -49,24 +49,41 @@ export type DropState = 'none' | 'provisional' | 'confirmed';
  *                     and show an "unstable" hint instead.
  * - `'confirmed'`   : the immediately-prior snapshot was ALSO null while a
  *                     non-null position exists within the lookback window — a
- *                     real, sustained drop.
+ *                     real, sustained drop. Reported once, on this 2nd null.
+ * - `'ongoing'`     : the 3rd or later consecutive null. The drop was already
+ *                     confirmed (and reported) on an earlier day, so this is not
+ *                     a new transition. Needs `olderPrevPosition`: without it the
+ *                     lookback — which keeps finding the old ranked position for
+ *                     up to `RANK_NULL_LOOKBACK_DAYS` — made every later null day
+ *                     look like a fresh confirmation.
  *
  * Callers pass the immediate-previous position and the effective-previous
  * position (the most recent non-null within lookback, e.g. via
  * `findEffectivePrevious`). An `undefined` immediate-previous (a gap day with
  * no prior-date snapshot) is treated as `'provisional'` — the safe choice.
+ *
+ * `olderPrevPosition` is the position of the sample before the immediate
+ * previous one (day-level, like the immediate previous). Omit it when unknown:
+ * an omitted value can never produce `'ongoing'`, so existing callers keep the
+ * old behaviour.
  */
 export function classifyDrop(
   currentPosition: number | null,
   immediatePrevPosition: number | null | undefined,
-  effectivePrevPosition: number | null | undefined
+  effectivePrevPosition: number | null | undefined,
+  olderPrevPosition?: number | null | undefined
 ): DropState {
   if (currentPosition !== null) return 'none';
   if (effectivePrevPosition === null || effectivePrevPosition === undefined) return 'none';
   // Current is null and the extension was ranked recently:
-  // a null immediately-prior means this is the 2nd+ consecutive null (confirmed);
-  // anything else (a ranked prior, or a gap with no prior) is the first null.
-  return immediatePrevPosition === null ? 'confirmed' : 'provisional';
+  // a null immediately-prior means this is the 2nd+ consecutive null; it is the
+  // 2nd (confirm, report once) unless the sample before that was null too, in
+  // which case the drop was already reported (ongoing).
+  // Anything else (a ranked prior, or a gap with no prior) is the first null.
+  if (immediatePrevPosition === null) {
+    return olderPrevPosition === null ? 'ongoing' : 'confirmed';
+  }
+  return 'provisional';
 }
 
 /**
