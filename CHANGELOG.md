@@ -2,7 +2,7 @@
 
 All notable changes to CWS Tracker will be documented in this file.
 
-## [0.44.2] - 2026-11-08
+## [0.45.3] - 2026-12-04
 
 ### Fixed
 - **A sustained drop was reported "Out" again every day.** Once an extension dropped out of the top 30 (or out of autocomplete) and stayed out, the 14-day lookback kept finding its old ranked position, so every later null day looked like a fresh confirmed drop for up to 14 days. With several scans per day it was also re-reported once per scan slot on the confirming day. A drop is now reported once, when first confirmed (the 2nd consecutive null day for rank, the first null for autocomplete). Recovering and dropping again starts a new streak and reports again.
@@ -12,7 +12,7 @@ All notable changes to CWS Tracker will be documented in this file.
 - The first null after a ranked day still shows "Unstable"; the Rankings table cell flag is unchanged.
 - Within one day the service worker still records each real transition (for example null, then #4, then null again), while the day-level views show the latest sample per day.
 
-## [0.44.1] - 2026-11-08
+## [0.45.2] - 2026-12-04
 
 ### Fixed
 - **False "New" label after a missing scan row.** An extension that was #1 on Nov 4, had no scan row on Nov 5 (partial or failed scan, or a job removed from the queue) and was #1 again on Nov 6 was labelled "New" (autocomplete) or "entered top 30" (rank). The dashboard and popup compared against the adjacent scan date only, so a pair absent from that date had nothing to look back from. They now take the pair's last snapshot on any earlier day, as the service-worker detector already did, and then apply the existing 14-day lookback.
@@ -21,6 +21,23 @@ All notable changes to CWS Tracker will be documented in this file.
 - Events are recomputed on load, so existing false "New" labels disappear with no data change or migration.
 - A gap day followed by a drop now shows "Out" (autocomplete) or a confirmed drop (rank). Before, it showed nothing, or an "Unstable" hint where the service worker had already confirmed the drop.
 - A genuine first appearance, or a return after more than 14 days, still reads as "New".
+
+## [0.45.1] - 2026-12-04
+
+### Fixed
+- **Extensions Overview: a long extension name no longer pushes the date columns off-screen.** The name column was meant to truncate long names but grew to fit the whole name instead (a table cell widens to its content, so the truncation never kicked in), forcing horizontal scrolling to see the last days of the 7-day view. The name column is now capped at 240px and long names end in "…"; hover shows the full name.
+
+## [0.45.0] - 2026-11-23
+
+### Added
+- **Removed reviews are detected.** When a review that we stored earlier disappears from the Chrome Web Store (the reviewer deleted it, or CWS moderated it), the next review scan now notices. A new **Review Removed** event shows who left it, the star rating and the start of the text, and the Reviews tab keeps the review in the list with a red "Removed <date>" badge and its full original text. Previously a deleted review was silently kept as if it were still live.
+
+### Notes
+- Removed reviews are left out of the average rating, rating distribution, keyword analysis and the AI audit's review signals, since they no longer count on CWS. They are never deleted from the database.
+- Absence only counts as removal when the scan could have seen the review. A scan fetches the newest `reviewFetchLimit` reviews, so an older stored review outside that window is not flagged. The list counts as complete (any unseen stored review is removed) only when CWS returned fewer reviews than the limit and no continuation token, i.e. CWS itself says there are no more. Both of a review's timestamps must be inside the window, because it is not known whether CWS orders by posted or updated time.
+- Safeguards against false alarms: an empty fetch flags nothing (an upstream failure also returns empty), a windowed fetch containing a review with an unreadable timestamp flags nothing, and a scan that would flag most of the in-window reviews at once is treated as a fetch anomaly and flags nothing.
+- The event's time window runs from the last scan that saw the review to the scan that noticed it was gone. A review that reappears loses its removed mark. No schema change; the next review scan after updating also catches deletions that happened earlier, as long as they are inside the fetched window.
+- CWS does not say why a review disappeared, so a reviewer deleting it and a moderation removal look identical.
 
 ## [0.44.0] - 2026-11-06
 
