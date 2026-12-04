@@ -2,6 +2,11 @@
 
 All notable changes to CWS Tracker will be documented in this file.
 
+## [0.45.1] - 2026-12-04
+
+### Fixed
+- **Extensions Overview: a long extension name no longer pushes the date columns off-screen.** The name column was meant to truncate long names but grew to fit the whole name instead (a table cell widens to its content, so the truncation never kicked in), forcing horizontal scrolling to see the last days of the 7-day view. The name column is now capped at 240px and long names end in "…"; hover shows the full name.
+
 ## [0.45.0] - 2026-11-23
 
 ### Added
