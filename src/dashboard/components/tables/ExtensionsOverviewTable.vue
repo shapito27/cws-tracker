@@ -283,16 +283,19 @@ function formatDateHeader(dateStr: string): string {
           <tr v-for="row in rows" :key="row.extensionId" class="hover:bg-gray-50">
             <!-- Sticky extension name column -->
             <td scope="row" class="sticky left-0 z-10 bg-white px-4 py-3 border-r border-gray-200 min-w-[200px]">
-              <div class="flex items-center gap-2">
+              <!-- max-w bounds the cell: a table cell grows to fit its content, so
+                   without it `truncate` never fires and a long name pushes the
+                   date columns off-screen. Full name stays in the title tooltip. -->
+              <div class="flex items-center gap-2 max-w-[240px]">
                 <img
                   v-if="row.iconUrl"
                   :src="row.iconUrl"
                   :alt="row.name"
-                  class="h-6 w-6 rounded"
+                  class="h-6 w-6 shrink-0 rounded"
                 />
                 <div
                   v-else
-                  class="flex h-6 w-6 items-center justify-center rounded bg-blue-100 text-xs font-bold text-blue-600"
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-blue-100 text-xs font-bold text-blue-600"
                   role="img"
                   :aria-label="row.name"
                 >
