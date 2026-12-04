@@ -895,14 +895,29 @@ export async function detectRankChanges(
       )
       .last();
 
+    // Every sample of this pair today (including `snap` itself).
+    const sameDayRows = await db.rank_snapshots
+      .where('[keywordId+extensionId+date]')
+      .equals([snap.keywordId, snap.extensionId, snap.date])
+      .toArray();
+
+    // A null whose nearest lower slot today is also null changes nothing: that
+    // sample already reported the drop (or deliberately held it back), and the
+    // day-level verdict is the same for every slot. Keyed on slot order, NOT on
+    // scannedAt: re-running slot 0 after slot 1 gives it a later scannedAt, so a
+    // time-based "earlier sample" would see slot 1's null, skip, and leave the
+    // slot's just-deleted event unreplaced. Nearest lower slot, not any lower
+    // slot: null / #4 / null is a genuine new drop at slot 2.
+    if (snap.position === null) {
+      const nearestLower = sameDayRows
+        .filter((r) => (r.slot ?? 0) < (snap.slot ?? 0))
+        .sort((a, b) => (b.slot ?? 0) - (a.slot ?? 0))[0];
+      if (nearestLower && nearestLower.position === null) continue;
+    }
+
     // Earlier samples from today, if any. Only non-empty when scanning more
     // than once a day. `snap` itself is already saved, so exclude it by time.
-    const sameDayEarlier = (
-      await db.rank_snapshots
-        .where('[keywordId+extensionId+date]')
-        .equals([snap.keywordId, snap.extensionId, snap.date])
-        .toArray()
-    )
+    const sameDayEarlier = sameDayRows
       .filter((r) => r.scannedAt.getTime() < snap.scannedAt.getTime())
       .sort((a, b) => a.scannedAt.getTime() - b.scannedAt.getTime());
 
@@ -960,7 +975,36 @@ export async function detectRankChanges(
     // confirms the drop (mirrors the entering-side lookback). The provisional
     // null is still recorded as a snapshot and surfaces as an "unstable" hint
     // in the UI loaders.
-    if (classifyDrop(snap.position, prevDay?.position, previous.position) === 'provisional') {
+    //
+    // A null that continues an already-confirmed streak is 'ongoing': the drop
+    // was reported on an earlier day, and the lookback above keeps finding the
+    // old ranked position for up to RANK_NULL_LOOKBACK_DAYS, so without this the
+    // same "dropped out" event was re-emitted every day. Telling the 2nd null
+    // from the 3rd needs the day before prevDay.
+    //
+    // Only look that far back when the sample-level immediate previous is null
+    // too. If it is a ranked sample from earlier today the extension recovered
+    // and this null starts a NEW streak, which must report again.
+    let olderDayPosition: number | null | undefined;
+    if (prevDay?.position === null && immediatePrev?.position === null) {
+      const olderDay = await db.rank_snapshots
+        .where('[keywordId+extensionId+date]')
+        .between(
+          [snap.keywordId, snap.extensionId, ''],
+          [snap.keywordId, snap.extensionId, prevDay.date],
+          true,
+          false // strictly before prevDay's date
+        )
+        .last();
+      olderDayPosition = olderDay?.position;
+    }
+    const dropState = classifyDrop(
+      snap.position,
+      prevDay?.position,
+      previous.position,
+      olderDayPosition
+    );
+    if (dropState === 'provisional' || dropState === 'ongoing') {
       continue;
     }
 

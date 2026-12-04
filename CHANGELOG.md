@@ -2,6 +2,26 @@
 
 All notable changes to CWS Tracker will be documented in this file.
 
+## [0.45.3] - 2026-12-04
+
+### Fixed
+- **A sustained drop was reported "Out" again every day.** Once an extension dropped out of the top 30 (or out of autocomplete) and stayed out, the 14-day lookback kept finding its old ranked position, so every later null day looked like a fresh confirmed drop for up to 14 days. With several scans per day it was also re-reported once per scan slot on the confirming day. A drop is now reported once, when first confirmed (the 2nd consecutive null day for rank, the first null for autocomplete). Recovering and dropping again starts a new streak and reports again.
+
+### Notes
+- The Overview and competitor pages recompute rank changes on load, so the repeats disappear there with no data change. **"Out" events the service worker already stored are not rewritten**, so old duplicates remain on the project Events tab; new ones stop appearing.
+- The first null after a ranked day still shows "Unstable"; the Rankings table cell flag is unchanged.
+- Within one day the service worker still records each real transition (for example null, then #4, then null again), while the day-level views show the latest sample per day.
+
+## [0.45.2] - 2026-12-04
+
+### Fixed
+- **False "New" label after a missing scan row.** An extension that was #1 on Nov 4, had no scan row on Nov 5 (partial or failed scan, or a job removed from the queue) and was #1 again on Nov 6 was labelled "New" (autocomplete) or "entered top 30" (rank). The dashboard and popup compared against the adjacent scan date only, so a pair absent from that date had nothing to look back from. They now take the pair's last snapshot on any earlier day, as the service-worker detector already did, and then apply the existing 14-day lookback.
+
+### Notes
+- Events are recomputed on load, so existing false "New" labels disappear with no data change or migration.
+- A gap day followed by a drop now shows "Out" (autocomplete) or a confirmed drop (rank). Before, it showed nothing, or an "Unstable" hint where the service worker had already confirmed the drop.
+- A genuine first appearance, or a return after more than 14 days, still reads as "New".
+
 ## [0.45.1] - 2026-12-04
 
 ### Fixed

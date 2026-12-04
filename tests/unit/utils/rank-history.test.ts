@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   findEffectivePrevious,
+  findPriorDaySnapshot,
   classifyDrop,
   dayDiff,
   RANK_NULL_LOOKBACK_DAYS,
@@ -188,5 +189,65 @@ describe('classifyDrop', () => {
   it('returns "confirmed" when the immediate prior was also null', () => {
     // Two consecutive nulls with a non-null recently → real, sustained drop.
     expect(classifyDrop(null, null, 9)).toBe('confirmed');
+  });
+});
+
+describe('findPriorDaySnapshot', () => {
+  it('returns undefined for empty history', () => {
+    expect(findPriorDaySnapshot([], '2026-11-06')).toBeUndefined();
+  });
+
+  it('returns the last entry strictly before currentDate (skipping a missing date)', () => {
+    const nov2 = snap('2026-11-02', 1);
+    const nov4 = snap('2026-11-04', 1);
+    expect(findPriorDaySnapshot([nov2, nov4], '2026-11-06')).toBe(nov4);
+  });
+
+  it('ignores entries on or after currentDate', () => {
+    const nov4 = snap('2026-11-04', 1);
+    const history = [nov4, snap('2026-11-06', 2), snap('2026-11-07', 3)];
+    expect(findPriorDaySnapshot(history, '2026-11-06')).toBe(nov4);
+  });
+
+  it('returns a null-position entry unchanged', () => {
+    const nov4 = snap('2026-11-04', null);
+    expect(findPriorDaySnapshot([snap('2026-11-03', 5), nov4], '2026-11-06')).toBe(nov4);
+  });
+
+  it('returns undefined when the latest earlier entry is older than the window', () => {
+    // 2026-10-10 -> 2026-11-06 is 27 days.
+    expect(findPriorDaySnapshot([snap('2026-10-10', 1)], '2026-11-06')).toBeUndefined();
+  });
+
+  it('includes an entry exactly lookbackDays old', () => {
+    const edge = snap('2026-10-23', 1); // 14 days before 2026-11-06
+    expect(findPriorDaySnapshot([edge], '2026-11-06')).toBe(edge);
+  });
+});
+
+describe('classifyDrop ongoing', () => {
+  it('returns "ongoing" when the previous two samples were both null', () => {
+    // #9 earlier, null, null, null today: the drop was confirmed on an earlier day.
+    expect(classifyDrop(null, null, 9, null)).toBe('ongoing');
+  });
+
+  it('returns "confirmed" when the older sample was still ranked (2nd null)', () => {
+    expect(classifyDrop(null, null, 9, 5)).toBe('confirmed');
+  });
+
+  it('returns "confirmed" when no older sample is known (back-compat)', () => {
+    expect(classifyDrop(null, null, 9, undefined)).toBe('confirmed');
+  });
+
+  it('ignores the older sample when the immediate prior was ranked', () => {
+    expect(classifyDrop(null, 9, 9, null)).toBe('provisional');
+  });
+
+  it('returns "none" when currently ranked', () => {
+    expect(classifyDrop(5, null, 9, null)).toBe('none');
+  });
+
+  it('returns "none" when there is no ranked history to have dropped from', () => {
+    expect(classifyDrop(null, null, null, null)).toBe('none');
   });
 });

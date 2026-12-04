@@ -14,7 +14,7 @@ import type { ServiceWorkerMessage, RankSnapshot, AutocompleteSnapshot, ScanPhas
 import { db } from '../../shared/db/database';
 import { SettingsManager, isProxyConfigured } from '../../shared/utils/settings';
 import { today, daysBetween } from '../../shared/utils/dates';
-import { findEffectivePrevious, classifyDrop } from '../../shared/utils/rank-history';
+import { findEffectivePrevious, findPriorDaySnapshot, classifyDrop } from '../../shared/utils/rank-history';
 import { pickLatestPerDate } from '../../shared/utils/daily-rollup';
 
 // ---------------------------------------------------------------------------
@@ -137,6 +137,20 @@ export function isServiceWorkerMessage(msg: unknown): msg is ServiceWorkerMessag
  * date. Within each date, keeps the snapshot with the latest scannedAt
  * (matches deduplicateByPair semantics).
  */
+/**
+ * Position of the day-level sample before `immediatePrev` — the extra look-back
+ * `classifyDrop` needs to tell the 2nd null day (confirm) from the 3rd+ (ongoing).
+ * `undefined` when there is no immediate previous or nothing older within the
+ * lookback window.
+ */
+function olderPrevPosition<T extends { date: string; position: number | null }>(
+  history: readonly T[],
+  immediatePrev: T | undefined
+): number | null | undefined {
+  if (!immediatePrev) return undefined;
+  return findPriorDaySnapshot(history, immediatePrev.date)?.position;
+}
+
 function buildPairHistory<
   T extends { keywordId: number; extensionId: string; date: string; scannedAt: Date }
 >(snapshots: T[]): Map<string, T[]> {
@@ -222,15 +236,11 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
   if (dates.length < 2) return [];
 
   const currentDate = dates[0];
-  const previousDate = dates[1];
 
   // Deduplicate per [keywordId, extensionId] within each date, keeping latest scannedAt.
   // This matches the dashboard's deduplicateByDate behavior.
   const current = deduplicateByPair(
     projectSnapshots.filter((s) => s.date === currentDate)
-  );
-  const previous = deduplicateByPair(
-    projectSnapshots.filter((s) => s.date === previousDate)
   );
 
   // Per-pair history (ascending by date) of all snapshots strictly before
@@ -243,15 +253,12 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
   const changes: RankChange[] = [];
 
   for (const snap of current) {
-    const immediatePrev = previous.find(
-      (p) => p.keywordId === snap.keywordId && p.extensionId === snap.extensionId
-    );
     const histKey = `${snap.keywordId}:${snap.extensionId}`;
-    const prev = findEffectivePrevious(
-      pairHistory.get(histKey) ?? [],
-      immediatePrev,
-      currentDate
-    );
+    const history = pairHistory.get(histKey) ?? [];
+    // The pair's own last sample on an earlier day — NOT the adjacent project-wide
+    // date's row, which is absent when this pair was skipped that day.
+    const immediatePrev = findPriorDaySnapshot(history, currentDate);
+    const prev = findEffectivePrevious(history, immediatePrev, currentDate);
 
     let change: number | null = null;
     let unstable = false;
@@ -264,8 +271,18 @@ export async function loadRecentRankChanges(limit: number = 5, ownOnly = false):
         change = 31;
       } else if (prev.position !== null && snap.position === null) {
         // Dropped out of top 30 — flag as unstable when unconfirmed (first null).
-        change = -31;
-        unstable = classifyDrop(snap.position, immediatePrev?.position, prev.position) === 'provisional';
+        // The 3rd+ consecutive null day ('ongoing') was already reported on the
+        // day it was confirmed, so it produces no entry.
+        const dropState = classifyDrop(
+          snap.position,
+          immediatePrev?.position,
+          prev.position,
+          olderPrevPosition(history, immediatePrev)
+        );
+        if (dropState !== 'ongoing') {
+          change = -31;
+          unstable = dropState === 'provisional';
+        }
       }
       // Both null: no change (still not ranked), skip
     }
@@ -390,28 +407,27 @@ export async function loadRecentAutocompleteChanges(limit: number = 5, ownOnly =
   }
 
   const currentMap = new Map(current.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
-  const previousMap = new Map(previous.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
 
   const changes: RankChange[] = [];
 
   for (const pair of allPairs) {
     const curr = currentMap.get(pair);
-    const immediatePrev = previousMap.get(pair);
-    const effectivePrev = findEffectivePrevious(
-      pairHistory.get(pair) ?? [],
-      immediatePrev,
-      currentDate
-    );
+    const history = pairHistory.get(pair) ?? [];
+    // Pair's own last sample on an earlier day, not the adjacent date's row (see rank-history.ts).
+    const immediatePrev = findPriorDaySnapshot(history, currentDate);
+    const effectivePrev = findEffectivePrevious(history, immediatePrev, currentDate);
     const currPos = curr?.position ?? null;
     const prevPos = effectivePrev?.position ?? null;
 
     let change: number | null = null;
     if (currPos !== null && prevPos === null) {
       change = AC_APPEARED_SENTINEL; // appeared in autocomplete
-    } else if (curr && currPos === null && prevPos !== null) {
+    } else if (curr && currPos === null && prevPos !== null && immediatePrev?.position !== null) {
       // Only report "disappeared" when a snapshot actually exists for today
       // (keyword was scanned, extension not found). Skip when curr is undefined
       // (keyword not yet scanned — avoids false "Out" entries mid-crawl).
+      // Skip when the previous sample was already null: the disappearance was
+      // reported then, and the lookback would otherwise re-report it daily.
       change = AC_DISAPPEARED_SENTINEL; // disappeared from autocomplete
     } else if (currPos !== null && prevPos !== null && currPos !== prevPos) {
       change = prevPos - currPos; // positive = improved (lower position number)
@@ -522,25 +538,16 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
   // --- Rank changes across all consecutive rank date pairs ---
   for (let i = 0; i < rankDates.length - 1; i++) {
     const currentDate = rankDates[i];
-    const previousDate = rankDates[i + 1];
 
     const currentRank = deduplicateByPair(
       projectRankSnaps.filter((s) => s.date === currentDate)
     );
-    const previousRank = deduplicateByPair(
-      projectRankSnaps.filter((s) => s.date === previousDate)
-    );
 
     for (const snap of currentRank) {
-      const immediatePrev = previousRank.find(
-        (p) => p.keywordId === snap.keywordId && p.extensionId === snap.extensionId
-      );
       const histKey = `${snap.keywordId}:${snap.extensionId}`;
-      const prev = findEffectivePrevious(
-        rankPairHistory.get(histKey) ?? [],
-        immediatePrev,
-        currentDate
-      );
+      const history = rankPairHistory.get(histKey) ?? [];
+      const immediatePrev = findPriorDaySnapshot(history, currentDate);
+      const prev = findEffectivePrevious(history, immediatePrev, currentDate);
 
       let change: number | null = null;
       let unstable = false;
@@ -550,8 +557,16 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
         } else if (prev.position === null && snap.position !== null) {
           change = 31;
         } else if (prev.position !== null && snap.position === null) {
-          change = -31;
-          unstable = classifyDrop(snap.position, immediatePrev?.position, prev.position) === 'provisional';
+          const dropState = classifyDrop(
+            snap.position,
+            immediatePrev?.position,
+            prev.position,
+            olderPrevPosition(history, immediatePrev)
+          );
+          if (dropState !== 'ongoing') {
+            change = -31;
+            unstable = dropState === 'provisional';
+          }
         }
       }
 
@@ -598,26 +613,23 @@ export async function loadAllChanges(snapshotLimit: number = 10000): Promise<Cha
     }
 
     const currentACMap = new Map(currentAC.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
-    const previousACMap = new Map(previousAC.map((s) => [`${s.keywordId}:${s.extensionId}`, s]));
 
     for (const pair of pairsAC) {
       const curr = currentACMap.get(pair);
-      const immediatePrev = previousACMap.get(pair);
-      const effectivePrev = findEffectivePrevious(
-        acPairHistory.get(pair) ?? [],
-        immediatePrev,
-        currentDate
-      );
+      const history = acPairHistory.get(pair) ?? [];
+      const immediatePrev = findPriorDaySnapshot(history, currentDate);
+      const effectivePrev = findEffectivePrevious(history, immediatePrev, currentDate);
       const currPos = curr?.position ?? null;
       const prevPos = effectivePrev?.position ?? null;
 
       let change: number | null = null;
       if (currPos !== null && prevPos === null) {
         change = AC_APPEARED_SENTINEL;
-      } else if (curr && currPos === null && prevPos !== null) {
+      } else if (curr && currPos === null && prevPos !== null && immediatePrev?.position !== null) {
         // Only report "disappeared" when a snapshot exists for today
         // (keyword was scanned, extension not found). Skip when curr is undefined
         // (keyword not yet scanned — avoids false "Out" entries mid-crawl).
+        // Skip when the previous sample was already null (already reported).
         change = AC_DISAPPEARED_SENTINEL;
       } else if (currPos !== null && prevPos !== null && currPos !== prevPos) {
         change = prevPos - currPos;
